@@ -1,0 +1,163 @@
+# Runs once a day, or by hand under Actions. When the apps changed since the last release, it builds and signs them,
+# and publishes them here. The apps look for apps.json of the latest release.
+#
+# The source is private and these logs are public. So the source is cloned without a word about its commits, and the
+# output of every tool that reads it goes to a file on the runner, which is gone after the job.
+name: Release
+
+on:
+  schedule:
+    # 3:17 at night in Bangladesh
+    - cron: "17 21 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: release
+
+env:
+  MAIN: TheTahsinShahriar/CourseFlix
+
+jobs:
+  # In a job of its own, so its packages never come near the signing keys
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Get the source
+        env:
+          GH_TOKEN: ${{ secrets.MAIN_REPO_TOKEN }}
+        run: gh repo clone "$MAIN" main -- --quiet
+      - name: Find the version
+        working-directory: main
+        env:
+          GITHUB_TOKEN: ${{ secrets.MAIN_REPO_TOKEN }}
+        run: |
+          npx --yes -p semantic-release@25 -p conventional-changelog-conventionalcommits@9 semantic-release --no-ci --repository-url "https://github.com/$MAIN.git" > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The version could not be set."; exit 1; }
+          echo "The newest version is $(git tag --list 'v*' --sort=-version:refname | head -n 1)."
+
+  plan:
+    needs: tag
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      code: ${{ steps.plan.outputs.code }}
+      commit: ${{ steps.plan.outputs.commit }}
+      notes: ${{ steps.plan.outputs.notes }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get the source
+        env:
+          GH_TOKEN: ${{ secrets.MAIN_REPO_TOKEN }}
+        run: gh repo clone "$MAIN" main -- --quiet
+      - name: See what changed
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view --json tagName >/dev/null 2>&1; then gh release download --pattern apps.json --output last.json; fi
+          node release.mjs plan main last.json | tee -a "$GITHUB_OUTPUT"
+
+  android:
+    needs: plan
+    if: needs.plan.outputs.version != ''
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: main/android
+    steps:
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Get the source
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.MAIN_REPO_TOKEN }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          gh repo clone "$MAIN" main -- --quiet
+          git -C main checkout --quiet "$COMMIT"
+      - name: Test
+        run: ./gradlew :app:testPhoneDebugUnitTest --console=plain > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The tests failed."; exit 1; }
+      - name: Build
+        env:
+          KEY: ${{ secrets.ANDROID_KEY }}
+          PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          CODE: ${{ needs.plan.outputs.code }}
+        run: |
+          files="$GITHUB_WORKSPACE/files"
+          mkdir -p signing "$files"
+          echo "$KEY" | base64 --decode > signing/courseflix.p12
+          printf 'file=courseflix.p12\nalias=courseflix\npassword=%s\n' "$PASSWORD" > signing/signing.properties
+          ./gradlew :app:assemblePhoneRelease :app:assembleTvRelease "-Pcode=$CODE" "-PappVersion=$VERSION" --console=plain > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The build failed."; exit 1; }
+          rm -r signing
+          for abi in arm64-v8a armeabi-v7a; do
+            cp "app/build/outputs/apk/phone/release/app-phone-$abi-release.apk" "$files/CourseFlix-$abi.apk"
+            cp "app/build/outputs/apk/tv/release/app-tv-$abi-release.apk" "$files/CourseFlix-TV-$abi.apk"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android
+          path: files/*
+          if-no-files-found: error
+
+  windows:
+    needs: plan
+    if: needs.plan.outputs.version != ''
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: main/windows
+    env:
+      COURSEFLIX_VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - name: Get the source
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.MAIN_REPO_TOKEN }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          gh repo clone "$MAIN" main -- --quiet
+          git -C main checkout --quiet "$COMMIT"
+      - name: Test
+        run: cargo test --locked > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The tests failed."; exit 1; }
+      - name: Build
+        run: cargo build --release --locked > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The build failed."; exit 1; }
+      - name: Get NSIS
+        run: choco install nsis --no-progress -y
+      - name: Make the installer
+        run: |
+          mkdir -p dist
+          "/c/Program Files (x86)/NSIS/makensis.exe" "-DVERSION=$COURSEFLIX_VERSION" installer.nsi > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The installer could not be made."; exit 1; }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: main/windows/dist/CourseFlix-Setup.exe
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, android, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          NOTES: ${{ needs.plan.outputs.notes }}
+        run: |
+          node release.mjs list files "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION"
+          gh release create "v$VERSION" files/* --title "CourseFlix $VERSION" --notes "$NOTES" --target "$GITHUB_SHA"
