@@ -14,6 +14,13 @@ Get the newest files from the [latest release](https://github.com/TheTahsinShahr
 | Google TV and Android TV, 32-bit. Suits most TVs | `CourseFlix-TV-armeabi-v7a.apk` | ![Downloads of CourseFlix-TV-armeabi-v7a.apk](https://img.shields.io/github/downloads/TheTahsinShahriar/CourseFlix-Releases/CourseFlix-TV-armeabi-v7a.apk?displayAssetName=false&label=downloads) |
 | Google TV and Android TV, 64-bit | `CourseFlix-TV-arm64-v8a.apk` | ![Downloads of CourseFlix-TV-arm64-v8a.apk](https://img.shields.io/github/downloads/TheTahsinShahriar/CourseFlix-Releases/CourseFlix-TV-arm64-v8a.apk?displayAssetName=false&label=downloads) |
 
+Admins of CourseFlix can also manage it from the terminal of Windows, macOS or Linux. The file `courseflix-cli.tgz` is that tool, and nobody else can sign in with it. It needs Node.js 22.4 or newer:
+
+```
+npm install --global https://github.com/TheTahsinShahriar/CourseFlix-Releases/releases/latest/download/courseflix-cli.tgz
+courseflix login
+```
+
 The TV files also work on other TVs, sticks and boxes that run Android. If a file does not install, take the other one for the same kind of device.
 
 The downloads include updates, because installed apps update themselves from the same files.

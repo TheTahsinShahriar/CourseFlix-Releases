@@ -141,8 +141,72 @@ jobs:
           path: main/windows/dist/CourseFlix-Setup.exe
           if-no-files-found: error
 
+  cli:
+    needs: plan
+    if: needs.plan.outputs.version != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Get the source
+        env:
+          GH_TOKEN: ${{ secrets.MAIN_REPO_TOKEN }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          gh repo clone "$MAIN" main -- --quiet
+          git -C main checkout --quiet "$COMMIT"
+      - name: Pack
+        working-directory: main/cli
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          { npm version "$VERSION" --no-git-tag-version && npm pack; } > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The CLI could not be packed."; exit 1; }
+          mkdir "$GITHUB_WORKSPACE/files" "$GITHUB_WORKSPACE/check"
+          mv "courseflix-cli-$VERSION.tgz" "$GITHUB_WORKSPACE/files/courseflix-cli.tgz"
+          cp check.mjs "$GITHUB_WORKSPACE/check"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cli
+          path: files/courseflix-cli.tgz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: check
+          path: check/check.mjs
+          if-no-files-found: error
+
+  # Installs the CLI as people do, and signs in to a stand-in for the site
+  cli-check:
+    needs: [plan, cli]
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: [22, 24]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: cli
+      - uses: actions/download-artifact@v8
+        with:
+          name: check
+      - name: Install and try
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          npm install --global ./courseflix-cli.tgz > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The CLI could not be installed."; exit 1; }
+          test "$(courseflix --version)" = "$VERSION"
+          node check.mjs "$(npm root --global)/courseflix-cli/courseflix.mjs"
+
   publish:
-    needs: [plan, android, windows]
+    needs: [plan, android, windows, cli, cli-check]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -151,6 +215,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: files
+          pattern: "{android,windows,cli}"
           merge-multiple: true
       - name: Publish
         env:

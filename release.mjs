@@ -12,6 +12,7 @@ const FOLDERS = {
   "Android": ["android", ":(exclude)android/app/src/tv"],
   "Android TV": ["android"],
   "Windows": ["windows"],
+  "the terminal": ["cli"],
 };
 
 /** The apps compare this number. */
@@ -40,10 +41,10 @@ function plan([main, lastFile]) {
   ].join("\n"));
 }
 
-/** What the apps read. An app finds its own file by its kind and processor. */
+/** What the apps and the CLI read. Each finds its own file, an Android app by its processor too. */
 export function appsOf({ version, commit }, file) {
   const byProcessor = (name) => Object.fromEntries(["arm64-v8a", "armeabi-v7a"].map((abi) => [abi, file(`${name}-${abi}.apk`)]));
-  return { version, code: codeOf(version), commit, android: byProcessor("CourseFlix"), tv: byProcessor("CourseFlix-TV"), windows: file("CourseFlix-Setup.exe") };
+  return { version, code: codeOf(version), commit, android: byProcessor("CourseFlix"), tv: byProcessor("CourseFlix-TV"), windows: file("CourseFlix-Setup.exe"), cli: file("courseflix-cli.tgz") };
 }
 
 function list([folder, address]) {
