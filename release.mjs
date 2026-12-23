@@ -12,6 +12,8 @@ const FOLDERS = {
   "Android": ["android", ":(exclude)android/app/src/tv"],
   "Android TV": ["android"],
   "Windows": ["windows"],
+  // It shares the rest of windows/src
+  "Linux": ["desktop", "windows/src", ...["installer", "key", "main", "process", "system", "tray", "web"].map((name) => `:(exclude)windows/src/${name}.rs`)],
   "the terminal": ["cli"],
 };
 
@@ -33,24 +35,32 @@ function plan([main, lastFile]) {
   if (!tag) throw new Error("There is no version yet.");
   const version = tag.slice(1);
   // Only what is in the apps. The site changes without a release
-  const changed = Object.keys(FOLDERS).filter((app) => !last || git("log", "--format=%H", `${last.commit}..${tag}`, "--", ...FOLDERS[app]) !== "");
+  const apps = Object.keys(FOLDERS).filter((app) => app !== "Linux" || process.env.PUBLISH_LINUX === "true");
+  const changed = apps.filter((app) => !last || (app === "Linux" && !last.linux) || git("log", "--format=%H", `${last.commit}..${tag}`, "--", ...FOLDERS[app]) !== "");
   const isNew = changed.length > 0 && (!last || codeOf(version) > last.code);
   if (!isNew) console.error(`The apps did not change since ${last.version}.`);
   console.log([
-    `version=${isNew ? version : ""}`, `code=${codeOf(version)}`, `commit=${git("rev-parse", `${tag}^{commit}`)}`, `notes=${isNew ? notesOf(changed) : ""}`,
+    `version=${isNew ? version : ""}`, `newest=${version}`, `code=${codeOf(version)}`, `commit=${git("rev-parse", `${tag}^{commit}`)}`, `notes=${isNew ? notesOf(changed) : ""}`,
   ].join("\n"));
 }
 
+/** The files for Linux by processor. A release can be without them, so only those that `has` finds. */
+function linuxFiles(file, has) {
+  const names = { x86_64: { appimage: "CourseFlix-x86_64.AppImage", deb: "CourseFlix-amd64.deb" }, aarch64: { appimage: "CourseFlix-aarch64.AppImage", deb: "CourseFlix-arm64.deb" } };
+  const found = Object.entries(names).filter(([, files]) => Object.values(files).every(has));
+  return found.length ? { linux: Object.fromEntries(found.map(([processor, { appimage, deb }]) => [processor, { appimage: file(appimage), deb: file(deb) }])) } : {};
+}
+
 /** What the apps and the CLI read. Each finds its own file, an Android app by its processor too. */
-export function appsOf({ version, commit }, file) {
+export function appsOf({ version, commit }, file, has) {
   const byProcessor = (name) => Object.fromEntries(["arm64-v8a", "armeabi-v7a"].map((abi) => [abi, file(`${name}-${abi}.apk`)]));
-  return { version, code: codeOf(version), commit, android: byProcessor("CourseFlix"), tv: byProcessor("CourseFlix-TV"), windows: file("CourseFlix-Setup.exe"), cli: file("courseflix-cli.tgz") };
+  return { version, code: codeOf(version), commit, android: byProcessor("CourseFlix"), tv: byProcessor("CourseFlix-TV"), windows: file("CourseFlix-Setup.exe"), ...linuxFiles(file, has), cli: file("courseflix-cli.tgz") };
 }
 
 function list([folder, address]) {
   const { VERSION: version, COMMIT: commit } = process.env;
   const file = (name) => ({ url: `${address}/${name}`, sha256: createHash("sha256").update(readFileSync(path.join(folder, name))).digest("hex") });
-  writeFileSync(path.join(folder, "apps.json"), JSON.stringify(appsOf({ version, commit }, file), null, 2));
+  writeFileSync(path.join(folder, "apps.json"), JSON.stringify(appsOf({ version, commit }, file, (name) => existsSync(path.join(folder, name))), null, 2));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

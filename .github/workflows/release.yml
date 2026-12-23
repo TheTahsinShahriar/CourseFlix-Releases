@@ -44,6 +44,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.plan.outputs.version }}
+      newest: ${{ steps.plan.outputs.newest }}
       code: ${{ steps.plan.outputs.code }}
       commit: ${{ steps.plan.outputs.commit }}
       notes: ${{ steps.plan.outputs.notes }}
@@ -57,6 +58,7 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          PUBLISH_LINUX: ${{ vars.PUBLISH_LINUX }}
         run: |
           if gh release view --json tagName >/dev/null 2>&1; then gh release download --pattern apps.json --output last.json; fi
           node release.mjs plan main last.json | tee -a "$GITHUB_OUTPUT"
@@ -141,6 +143,62 @@ jobs:
           path: main/windows/dist/CourseFlix-Setup.exe
           if-no-files-found: error
 
+  # Two kinds of processors, each on a machine of its own kind. The other apps do not wait for a success here: publish
+  # leaves out what is missing. A run by hand builds them even when nothing changed, so that they can be tried
+  linux:
+    needs: plan
+    if: needs.plan.outputs.version != '' || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest system that GitHub still has, because the app does not start on older ones than that
+        os: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    continue-on-error: true
+    defaults:
+      run:
+        working-directory: main/desktop
+    env:
+      COURSEFLIX_VERSION: ${{ needs.plan.outputs.newest }}
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Get the source
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.MAIN_REPO_TOKEN }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          gh repo clone "$MAIN" main -- --quiet
+          git -C main checkout --quiet "$COMMIT"
+      - name: Get the packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libdbus-1-dev squashfs-tools xvfb dbus gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav > "$RUNNER_TEMP/packages.log"
+          command -v cargo > /dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal > "$RUNNER_TEMP/packages.log" 2>&1; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; }
+      - name: Test
+        run: cargo test --locked > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The tests failed."; exit 1; }
+      - name: Start the test app
+        run: |
+          cargo build --locked > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The test app could not be built."; exit 1; }
+          dbus-run-session -- xvfb-run -a node check.mjs target/debug/courseflix > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The app did not start, answer or end."; exit 1; }
+      - name: Build
+        run: cargo build --release --locked > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The build failed."; exit 1; }
+      - name: Make the packages
+        run: sh linux/package.sh "$COURSEFLIX_VERSION" > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The packages could not be made."; exit 1; }
+      - name: Try the packages
+        run: |
+          sudo apt-get install -y -qq ./dist/*.deb > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The package could not be installed."; exit 1; }
+          test "$(courseflix --version)" = "$COURSEFLIX_VERSION"
+          test "$(./dist/*.AppImage --appimage-extract-and-run --version)" = "$COURSEFLIX_VERSION"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.os }}
+          path: main/desktop/dist/*
+          if-no-files-found: error
+
   cli:
     needs: plan
     if: needs.plan.outputs.version != ''
@@ -208,7 +266,9 @@ jobs:
           node check.mjs "$(npm root --global)/courseflix-cli/courseflix.mjs"
 
   publish:
-    needs: [plan, android, windows, cli, cli-check]
+    needs: [plan, android, windows, linux, cli, cli-check]
+    # Without always(), it would not run when Linux failed
+    if: always() && needs.plan.outputs.version != '' && needs.android.result == 'success' && needs.windows.result == 'success' && needs.cli.result == 'success' && needs.cli-check.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -218,6 +278,13 @@ jobs:
         with:
           path: files
           pattern: "{android,windows,cli}"
+          merge-multiple: true
+      # Only once the variable is set, after somebody has tried them. Until then they are only with the run itself
+      - if: vars.PUBLISH_LINUX == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          path: files
+          pattern: linux-*
           merge-multiple: true
       - name: Publish
         env:
