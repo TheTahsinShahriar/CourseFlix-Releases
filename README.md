@@ -1,6 +1,6 @@
 # CourseFlix apps
 
-CourseFlix is a library of courses with videos and lecture notes. Use it in the browser at [courseflix-hq.vercel.app](https://courseflix-hq.vercel.app), or install an app to also download videos and notes and open them offline.
+CourseFlix is a library of courses with videos and lecture notes. Use it in the browser at [courseflix.tgclasses.com](https://courseflix.tgclasses.com), or install an app to also download videos and notes and open them offline.
 
 ## Download
 
