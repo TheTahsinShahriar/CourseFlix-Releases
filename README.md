@@ -17,7 +17,7 @@ Get the newest files from the [latest release](https://github.com/TheTahsinShahr
 Admins of CourseFlix can also manage it from the terminal of Windows, macOS or Linux. The file `courseflix-cli.tgz` is that tool, and nobody else can sign in with it. It needs Node.js 22.4 or newer:
 
 ```
-npm install --global https://github.com/TheTahsinShahriar/CourseFlix-Releases/releases/latest/download/courseflix-cli.tgz
+npm install --global --allow-remote=root https://github.com/TheTahsinShahriar/CourseFlix-Releases/releases/latest/download/courseflix-cli.tgz
 courseflix login
 ```
 
