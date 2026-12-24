@@ -1,0 +1,54 @@
+# Everybody can read the runs and releases of this repository, so old ones go away every night: runs that went well after a day,
+# failed ones after 14 days, because their logs may be needed, and all releases but the newest two. What it deletes is gone for good.
+name: Clean up
+on:
+  schedule:
+    - cron: "47 21 * * *"
+  workflow_dispatch:
+    inputs:
+      everything:
+        description: Delete all finished runs now, also failed ones, and all releases but the newest
+        type: boolean
+        default: false
+
+permissions: {}
+
+# Never while a release is being made
+concurrency: release
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  EVERYTHING: ${{ inputs.everything || false }}
+
+jobs:
+  releases:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # Installed apps and the CLI update from the newest one, so it always stays
+      - run: |
+          newest=$(gh release view --json tagName --jq .tagName)
+          test -n "$newest"
+          keep=2; [ "$EVERYTHING" != true ] || keep=1
+          gh release list --limit 1000 --json tagName,publishedAt --jq "sort_by(.publishedAt) | reverse | .[$keep:][].tagName" > tags
+          while read -r tag; do
+            [ "$tag" = "$newest" ] || gh release delete "$tag" --cleanup-tag --yes
+          done < tags
+          gh release list
+
+  runs:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      # The list comes first, because it moves while runs are deleted. This run itself is not finished, so it stays
+      - run: |
+          day=$(date -u -d "1 day ago" +%FT%TZ)
+          two_weeks=$(date -u -d "14 days ago" +%FT%TZ)
+          [ "$EVERYTHING" != true ] || { day=9999; two_weeks=9999; }
+          gh api --paginate "repos/$GH_REPO/actions/runs?status=completed&per_page=100" \
+            --jq ".workflow_runs[] | select(.updated_at < (if .conclusion == \"success\" or .conclusion == \"skipped\" then \"$day\" else \"$two_weeks\" end)) | .id" > ids
+          while read -r id; do gh api --silent --method DELETE "repos/$GH_REPO/actions/runs/$id"; done < ids
+          echo "Deleted $(wc -l < ids) runs."

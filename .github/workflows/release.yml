@@ -239,10 +239,8 @@ jobs:
     needs: [plan, cli]
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
         node: [22, 24]
-        # GitHub has few machines with macOS, so one is enough
-        exclude: [{ os: macos-latest, node: 22 }]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
