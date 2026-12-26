@@ -2,6 +2,8 @@
 
 CourseFlix is a library of courses with videos and lecture notes. Use it in the browser at [courseflix.tgclasses.com](https://courseflix.tgclasses.com), or install an app to also download videos and notes and open them offline.
 
+**The apps are still being tested.** For now, only the team of CourseFlix can use them. Everyone else sees a message after the sign-in, and can use the site in a browser.
+
 ## Download
 
 Get the newest files from the [latest release](https://github.com/TheTahsinShahriar/CourseFlix-Releases/releases/latest).
@@ -37,7 +39,7 @@ The Android apps need Android 8 or newer. There are no apps for iPhone, iPad, Ma
 
 ## Updates
 
-The apps look for new versions here and update themselves. Android may ask you to confirm an update.
+The apps look for new versions here and update themselves. Android may ask you to confirm an update. `courseflix update` does the same for the command line tool.
 
 ## Check a file
 
