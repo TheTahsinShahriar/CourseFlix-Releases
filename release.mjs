@@ -7,13 +7,16 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+/** The others share the rest of windows/src. */
+const OF_WINDOWS = ["installer", "key", "main", "process", "system", "tray", "web"].map((name) => `:(exclude)windows/src/${name}.rs`);
+
 /** Where each app comes from. The one for TVs is the one for phones with changes. */
 const FOLDERS = {
   "Android": ["android", ":(exclude)android/app/src/tv"],
   "Android TV": ["android"],
   "Windows": ["windows"],
-  // It shares the rest of windows/src
-  "Linux": ["desktop", "windows/src", ...["installer", "key", "main", "process", "system", "tray", "web"].map((name) => `:(exclude)windows/src/${name}.rs`)],
+  "Mac": ["desktop", "windows/src", ":(exclude)desktop/linux", ...["installer", "keyring", "process", "screen", "system", "tray"].map((name) => `:(exclude)desktop/src/${name}.rs`), ...OF_WINDOWS],
+  "Linux": ["desktop", "windows/src", ":(exclude)desktop/mac", ":(exclude)desktop/src/mac", ...OF_WINDOWS],
   "the terminal": ["cli"],
 };
 
@@ -36,7 +39,7 @@ function plan([main, lastFile]) {
   const version = tag.slice(1);
   // Only what is in the apps. The site changes without a release
   const apps = Object.keys(FOLDERS).filter((app) => app !== "Linux" || process.env.PUBLISH_LINUX === "true");
-  const changed = apps.filter((app) => !last || (app === "Linux" && !last.linux) || git("log", "--format=%H", `${last.commit}..${tag}`, "--", ...FOLDERS[app]) !== "");
+  const changed = apps.filter((app) => !last || (app === "Linux" && !last.linux) || (app === "Mac" && !last.mac) || git("log", "--format=%H", `${last.commit}..${tag}`, "--", ...FOLDERS[app]) !== "");
   const isNew = changed.length > 0 && (!last || codeOf(version) > last.code);
   if (!isNew) console.error(`The apps did not change since ${last.version}.`);
   console.log([
@@ -54,7 +57,7 @@ function linuxFiles(file, has) {
 /** What the apps and the CLI read. Each finds its own file, an Android app by its processor too. */
 export function appsOf({ version, commit }, file, has) {
   const byProcessor = (name) => Object.fromEntries(["arm64-v8a", "armeabi-v7a"].map((abi) => [abi, file(`${name}-${abi}.apk`)]));
-  return { version, code: codeOf(version), commit, android: byProcessor("CourseFlix"), tv: byProcessor("CourseFlix-TV"), windows: file("CourseFlix-Setup.exe"), ...linuxFiles(file, has), cli: file("courseflix-cli.tgz") };
+  return { version, code: codeOf(version), commit, android: byProcessor("CourseFlix"), tv: byProcessor("CourseFlix-TV"), windows: file("CourseFlix-Setup.exe"), ...linuxFiles(file, has), ...(has("CourseFlix-Mac.zip") ? { mac: file("CourseFlix-Mac.zip") } : {}), cli: file("courseflix-cli.tgz") };
 }
 
 function list([folder, address]) {

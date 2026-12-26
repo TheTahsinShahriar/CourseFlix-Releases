@@ -199,6 +199,52 @@ jobs:
           path: main/desktop/dist/*
           if-no-files-found: error
 
+  # As with Linux, the other apps do not wait for a success here. One file has the code for both kinds of processors
+  mac:
+    needs: plan
+    if: needs.plan.outputs.version != '' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    continue-on-error: true
+    defaults:
+      run:
+        working-directory: main/desktop
+    env:
+      COURSEFLIX_VERSION: ${{ needs.plan.outputs.newest }}
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Get the source
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.MAIN_REPO_TOKEN }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          gh repo clone "$MAIN" main -- --quiet
+          git -C main checkout --quiet "$COMMIT"
+      - name: Test
+        run: cargo test --locked > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The tests failed."; exit 1; }
+      - name: Start the test app
+        run: |
+          cargo build --locked > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The test app could not be built."; exit 1; }
+          node check.mjs target/debug/courseflix > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The app did not start, answer or end."; exit 1; }
+      - name: Make the app
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin > "$RUNNER_TEMP/output.log" 2>&1
+          sh mac/package.sh "$COURSEFLIX_VERSION" > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The app could not be made."; exit 1; }
+      - name: Try the app
+        run: |
+          ditto -x -k dist/CourseFlix-Mac.zip "$RUNNER_TEMP/try"
+          app="$RUNNER_TEMP/try/CourseFlix.app/Contents/MacOS/CourseFlix"
+          test "$("$app" --version)" = "$COURSEFLIX_VERSION"
+          "$app" --check-keychain > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The keychain does not work."; exit 1; }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mac
+          path: main/desktop/dist/CourseFlix-Mac.zip
+          if-no-files-found: error
+
   cli:
     needs: plan
     if: needs.plan.outputs.version != ''
@@ -264,8 +310,8 @@ jobs:
           node check.mjs "$(npm root --global)/courseflix-cli/courseflix.mjs"
 
   publish:
-    needs: [plan, android, windows, linux, cli, cli-check]
-    # Without always(), it would not run when Linux failed
+    needs: [plan, android, windows, linux, mac, cli, cli-check]
+    # Without always(), it would not run when Linux or the Mac failed
     if: always() && needs.plan.outputs.version != '' && needs.android.result == 'success' && needs.windows.result == 'success' && needs.cli.result == 'success' && needs.cli-check.result == 'success'
     runs-on: ubuntu-latest
     permissions:
@@ -275,7 +321,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: files
-          pattern: "{android,windows,cli}"
+          pattern: "{android,windows,mac,cli}"
           merge-multiple: true
       # Only once the variable is set, after somebody has tried them. Until then they are only with the run itself
       - if: vars.PUBLISH_LINUX == 'true'
