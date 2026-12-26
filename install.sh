@@ -3,7 +3,8 @@
 #   curl -fsSL https://raw.githubusercontent.com/TheTahsinShahriar/CourseFlix-Releases/main/install.sh | sh
 set -eu
 
-releases=https://github.com/TheTahsinShahriar/CourseFlix-Releases/releases/latest/download
+repository=TheTahsinShahriar/CourseFlix-Releases
+releases=https://github.com/$repository/releases/latest/download
 
 fail() {
   echo "$1" >&2
@@ -18,6 +19,15 @@ checksum() {
 # Downloads a file of the release into the work folder and checks it
 get() {
   sum=$(checksum "$1")
+  # The newest release can come without this system. Then the last one that has it, and the app updates itself later
+  if [ -z "$sum" ]; then
+    for tag in $(curl -fsSL "https://api.github.com/repos/$repository/releases?per_page=20" | grep -o '"tag_name": *"v[0-9.]*"' | grep -o 'v[0-9.]*"' | tr -d '"'); do
+      releases=https://github.com/$repository/releases/download/$tag
+      curl -fsSL --retry 3 -o "$work/apps.json" "$releases/apps.json" || continue
+      sum=$(checksum "$1")
+      [ -z "$sum" ] || break
+    done
+  fi
   [ -n "$sum" ] || fail "There is no CourseFlix for this computer yet."
   echo "Downloading CourseFlix..."
   curl -fL --progress-bar --retry 3 -o "$work/$1" "$releases/$1"
