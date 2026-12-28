@@ -25,6 +25,34 @@ get() {
   [ "${found%% *}" = "$sum" ] || fail "The download is damaged. Run the command again."
 }
 
+# Asks the person, whose keyboard is not the input here, because the script itself comes in there. No answer means no
+agrees() {
+  { true < /dev/tty; } 2> /dev/null || return 1
+  printf '%s [Y/n] ' "$1" > /dev/tty
+  read -r answer < /dev/tty || return 1
+  case $answer in [Nn]*) return 1 ;; esac
+}
+
+keep_in_dock() {
+  if defaults read com.apple.dock persistent-apps 2> /dev/null | grep -q 'CourseFlix\.app'; then return; fi
+  agrees "Keep CourseFlix in the Dock?" || return 0
+  defaults write com.apple.dock persistent-apps -array-add "<dict><key>tile-data</key><dict><key>file-data</key><dict><key>_CFURLString</key><string>$1</string><key>_CFURLStringType</key><integer>0</integer></dict></dict></dict>" && killall Dock || true
+}
+
+# Only GNOME, as on Ubuntu and Fedora, has a list that a script can add to
+keep_in_dash() {
+  [ "$(id -u)" != 0 ] && command -v gsettings > /dev/null || return 0
+  now=$(gsettings get org.gnome.shell favorite-apps 2> /dev/null) || return 0
+  case $now in
+    *"'$1'"*) return 0 ;;
+    *"[]") new="['$1']" ;;
+    \[*\]) new="${now%]}, '$1']" ;;
+    *) return 0 ;;
+  esac
+  agrees "Keep CourseFlix in the dock, with your favourite apps?" || return 0
+  gsettings set org.gnome.shell favorite-apps "$new" || true
+}
+
 install_mac() {
   get CourseFlix-Mac.zip
   folder=/Applications
@@ -36,9 +64,12 @@ install_mac() {
     sleep 3
     if pgrep -xq CourseFlix; then fail "Close CourseFlix, then run the command again."; fi
   fi
+  is_new=yes
+  [ ! -d "$folder/CourseFlix.app" ] || is_new=
   rm -rf "$folder/CourseFlix.app"
   mv "$work/new/CourseFlix.app" "$folder/CourseFlix.app"
   echo "Done. CourseFlix is in $folder."
+  [ -z "$is_new" ] || keep_in_dock "$folder/CourseFlix.app"
   open "$folder/CourseFlix.app"
 }
 
@@ -52,10 +83,13 @@ install_linux() {
   if [ "$(id -u)" != 0 ]; then root=sudo; fi
   if command -v apt-get > /dev/null && [ -n "$(apt-cache policy libwebkit2gtk-4.1-0 2> /dev/null | grep 'Candidate: [0-9]')" ]; then
     get "CourseFlix-$deb.deb"
+    is_new=yes
+    ! dpkg -s courseflix > /dev/null 2>&1 || is_new=
     # apt reads the file as a user of its own
     chmod 755 "$work"
     $root apt-get install -y "$work/CourseFlix-$deb.deb"
     echo "Done. CourseFlix is in the menu of your apps."
+    [ -z "$is_new" ] || keep_in_dash courseflix.desktop
     return
   fi
   # The AppImage brings the app, but not what shows pages and plays videos
@@ -70,9 +104,13 @@ install_linux() {
   fi
   get "CourseFlix-$image.AppImage"
   mkdir -p "$HOME/.local/bin"
+  is_new=yes
+  [ ! -e "$HOME/.local/bin/CourseFlix.AppImage" ] || is_new=
   mv "$work/CourseFlix-$image.AppImage" "$HOME/.local/bin/CourseFlix.AppImage"
   chmod 755 "$HOME/.local/bin/CourseFlix.AppImage"
   echo "Done. Start it once with ~/.local/bin/CourseFlix.AppImage, and it adds itself to the menu of your apps."
+  # It shows there after that first start
+  [ -z "$is_new" ] || keep_in_dash courseflix.desktop
 }
 
 # In a function, so that half of a script that did not load does nothing
