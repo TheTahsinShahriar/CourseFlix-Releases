@@ -1,0 +1,29 @@
+name: Backup
+on:
+  schedule:
+    - cron: "17 20 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency: backup
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ secrets.BACKUP_REPO }}
+          token: ${{ secrets.MAIN_REPO_TOKEN }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Copy
+        run: |
+          code=0
+          node backup/export.mjs "$RUNNER_TEMP/data" > /dev/null 2>&1 || code=$?
+          if [ $code != 0 ] && [ $code != 3 ]; then echo "::error::The copy failed. Run it by hand to see why."; exit 1; fi
+          bash backup/keep.sh "$RUNNER_TEMP/data" > /dev/null 2>&1 || { echo "::error::The copy could not be saved."; exit 1; }
+          if [ $code = 3 ]; then echo "::error::The copy is saved, but a table is missing in it."; exit 1; fi

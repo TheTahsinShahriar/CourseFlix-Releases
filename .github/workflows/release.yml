@@ -1,0 +1,327 @@
+name: Release
+
+on:
+  schedule:
+    - cron: "17 21 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: release
+
+env:
+  MAIN: ${{ secrets.MAIN_REPO }}
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Get the source
+        env:
+          GH_TOKEN: ${{ secrets.MAIN_REPO_TOKEN }}
+        run: gh repo clone "$MAIN" main -- --quiet
+      - name: Find the version
+        working-directory: main
+        env:
+          GITHUB_TOKEN: ${{ secrets.MAIN_REPO_TOKEN }}
+        run: |
+          npx --yes -p semantic-release@25 -p conventional-changelog-conventionalcommits@9 semantic-release --no-ci --repository-url "https://github.com/$MAIN.git" > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The version could not be set."; exit 1; }
+          echo "The newest version is $(git tag --list 'v*' --sort=-version:refname | head -n 1)."
+
+  plan:
+    needs: tag
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      newest: ${{ steps.plan.outputs.newest }}
+      code: ${{ steps.plan.outputs.code }}
+      commit: ${{ steps.plan.outputs.commit }}
+      notes: ${{ steps.plan.outputs.notes }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get the source
+        env:
+          GH_TOKEN: ${{ secrets.MAIN_REPO_TOKEN }}
+        run: gh repo clone "$MAIN" main -- --quiet
+      - name: See what changed
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_LINUX: ${{ vars.PUBLISH_LINUX }}
+        run: |
+          if gh release view --json tagName >/dev/null 2>&1; then gh release download --pattern apps.json --output last.json; fi
+          node release.mjs plan main last.json | tee -a "$GITHUB_OUTPUT"
+
+  android:
+    needs: plan
+    if: needs.plan.outputs.version != ''
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: main/android
+    steps:
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Get the source
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.MAIN_REPO_TOKEN }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          gh repo clone "$MAIN" main -- --quiet
+          git -C main checkout --quiet "$COMMIT"
+      - name: Test
+        run: ./gradlew :app:testPhoneDebugUnitTest --console=plain > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The tests failed."; exit 1; }
+      - name: Build
+        env:
+          KEY: ${{ secrets.ANDROID_KEY }}
+          PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          CODE: ${{ needs.plan.outputs.code }}
+        run: |
+          files="$GITHUB_WORKSPACE/files"
+          mkdir -p signing "$files"
+          echo "$KEY" | base64 --decode > signing/courseflix.p12
+          printf 'file=courseflix.p12\nalias=courseflix\npassword=%s\n' "$PASSWORD" > signing/signing.properties
+          ./gradlew :app:assemblePhoneRelease :app:assembleTvRelease "-Pcode=$CODE" "-PappVersion=$VERSION" --console=plain > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The build failed."; exit 1; }
+          rm -r signing
+          for abi in arm64-v8a armeabi-v7a universal; do
+            cp "app/build/outputs/apk/phone/release/app-phone-$abi-release.apk" "$files/CourseFlix-$abi.apk"
+            cp "app/build/outputs/apk/tv/release/app-tv-$abi-release.apk" "$files/CourseFlix-TV-$abi.apk"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android
+          path: files/*
+          if-no-files-found: error
+
+  windows:
+    needs: plan
+    if: needs.plan.outputs.version != ''
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: main/windows
+    env:
+      COURSEFLIX_VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - name: Get the source
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.MAIN_REPO_TOKEN }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          gh repo clone "$MAIN" main -- --quiet
+          git -C main checkout --quiet "$COMMIT"
+      - name: Test
+        run: cargo test --locked > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The tests failed."; exit 1; }
+      - name: Build
+        run: cargo build --release --locked > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The build failed."; exit 1; }
+      - name: Get NSIS
+        run: choco install nsis --no-progress -y
+      - name: Make the installer
+        run: |
+          mkdir -p dist
+          "/c/Program Files (x86)/NSIS/makensis.exe" "-DVERSION=$COURSEFLIX_VERSION" installer.nsi > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The installer could not be made."; exit 1; }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: main/windows/dist/CourseFlix-Setup.exe
+          if-no-files-found: error
+
+  linux:
+    needs: plan
+    if: needs.plan.outputs.version != '' || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    continue-on-error: true
+    defaults:
+      run:
+        working-directory: main/desktop
+    env:
+      COURSEFLIX_VERSION: ${{ needs.plan.outputs.newest }}
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Get the source
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.MAIN_REPO_TOKEN }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          gh repo clone "$MAIN" main -- --quiet
+          git -C main checkout --quiet "$COMMIT"
+      - name: Get the packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libdbus-1-dev squashfs-tools xvfb dbus gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav > "$RUNNER_TEMP/packages.log"
+          command -v cargo > /dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal > "$RUNNER_TEMP/packages.log" 2>&1; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; }
+      - name: Test
+        run: cargo test --locked > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The tests failed."; exit 1; }
+      - name: Start the test app
+        run: |
+          cargo build --locked > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The test app could not be built."; exit 1; }
+          dbus-run-session -- xvfb-run -a node check.mjs target/debug/courseflix > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The app did not start, answer or end."; exit 1; }
+      - name: Build
+        run: cargo build --release --locked > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The build failed."; exit 1; }
+      - name: Make the packages
+        run: sh linux/package.sh "$COURSEFLIX_VERSION" > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The packages could not be made."; exit 1; }
+      - name: Try the packages
+        run: |
+          sudo apt-get install -y -qq ./dist/*.deb > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The package could not be installed."; exit 1; }
+          test "$(courseflix --version)" = "$COURSEFLIX_VERSION"
+          test "$(./dist/*.AppImage --appimage-extract-and-run --version)" = "$COURSEFLIX_VERSION"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-${{ matrix.os }}
+          path: main/desktop/dist/*
+          if-no-files-found: error
+
+  mac:
+    needs: plan
+    if: needs.plan.outputs.version != '' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    continue-on-error: true
+    defaults:
+      run:
+        working-directory: main/desktop
+    env:
+      COURSEFLIX_VERSION: ${{ needs.plan.outputs.newest }}
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Get the source
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ secrets.MAIN_REPO_TOKEN }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          gh repo clone "$MAIN" main -- --quiet
+          git -C main checkout --quiet "$COMMIT"
+      - name: Test
+        run: cargo test --locked > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The tests failed."; exit 1; }
+      - name: Start the test app
+        run: |
+          cargo build --locked > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The test app could not be built."; exit 1; }
+          node check.mjs target/debug/courseflix > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The app did not start, answer or end."; exit 1; }
+      - name: Make the app
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin > "$RUNNER_TEMP/output.log" 2>&1
+          sh mac/package.sh "$COURSEFLIX_VERSION" > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The app could not be made."; exit 1; }
+      - name: Try the app
+        run: |
+          ditto -x -k dist/CourseFlix-Mac.zip "$RUNNER_TEMP/try"
+          app="$RUNNER_TEMP/try/CourseFlix.app/Contents/MacOS/CourseFlix"
+          test "$("$app" --version)" = "$COURSEFLIX_VERSION"
+          "$app" --check-keychain > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The keychain does not work."; exit 1; }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mac
+          path: main/desktop/dist/CourseFlix-Mac.zip
+          if-no-files-found: error
+
+  cli:
+    needs: plan
+    if: needs.plan.outputs.version != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Get the source
+        env:
+          GH_TOKEN: ${{ secrets.MAIN_REPO_TOKEN }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          gh repo clone "$MAIN" main -- --quiet
+          git -C main checkout --quiet "$COMMIT"
+      - name: Pack
+        working-directory: main/cli
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          { npm version "$VERSION" --no-git-tag-version && npm pack; } > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The CLI could not be packed."; exit 1; }
+          mkdir "$GITHUB_WORKSPACE/files" "$GITHUB_WORKSPACE/check"
+          mv "courseflix-cli-$VERSION.tgz" "$GITHUB_WORKSPACE/files/courseflix-cli.tgz"
+          cp check.mjs "$GITHUB_WORKSPACE/check"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cli
+          path: files/courseflix-cli.tgz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: check
+          path: check/check.mjs
+          if-no-files-found: error
+
+  cli-check:
+    needs: [plan, cli]
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [22, 24]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: cli
+      - uses: actions/download-artifact@v8
+        with:
+          name: check
+      - name: Install and try
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          npm install --global ./courseflix-cli.tgz > "$RUNNER_TEMP/output.log" 2>&1 || { echo "::error::The CLI could not be installed."; exit 1; }
+          test "$(courseflix --version)" = "$VERSION"
+          node check.mjs "$(npm root --global)/courseflix-cli/courseflix.mjs"
+
+  publish:
+    needs: [plan, android, windows, linux, mac, cli, cli-check]
+    if: always() && needs.plan.outputs.version != '' && needs.android.result == 'success' && needs.windows.result == 'success' && needs.cli.result == 'success' && needs.cli-check.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          pattern: "{android,windows,mac,cli}"
+          merge-multiple: true
+      - if: vars.PUBLISH_LINUX == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          path: files
+          pattern: linux-*
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          NOTES: ${{ needs.plan.outputs.notes }}
+        run: |
+          node release.mjs list files "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION"
+          gh release create "v$VERSION" files/* --title "CourseFlix $VERSION" --notes "$NOTES" --target "$GITHUB_SHA"
