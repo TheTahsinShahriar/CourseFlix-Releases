@@ -31,7 +31,7 @@ function plan([main, lastFile]) {
   if (!tag) throw new Error("There is no version yet.");
   const version = tag.slice(1);
   const apps = Object.keys(FOLDERS).filter((app) => app !== "Linux" || process.env.PUBLISH_LINUX === "true");
-  const changed = apps.filter((app) => !last || (app === "Linux" && !last.linux) || (app === "Mac" && !last.mac) || git("log", "--format=%H", `${last.commit}..${tag}`, "--", ...FOLDERS[app]) !== "");
+  const changed = apps.filter((app) => !last || (app === "Linux" && !last.linux) || (app === "Mac" && !last.mac) || git("log", "--format=%H", `v${last.version}..${tag}`, "--", ...FOLDERS[app]) !== "");
   const isNew = changed.length > 0 && (!last || codeOf(version) > last.code);
   if (!isNew) console.error(`The apps did not change since ${last.version}.`);
   console.log([
