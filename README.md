@@ -1,6 +1,6 @@
 # CourseFlix apps
 
-The apps are still being tested, so only the team can use them for now. The site is at [courseflix.tgclasses.com](https://courseflix.tgclasses.com).
+Watch lessons and read notes, also offline. You need a CourseFlix account, and the site is at [courseflix.tgclasses.com](https://courseflix.tgclasses.com).
 
 | Device | Download |
 | --- | --- |

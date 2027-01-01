@@ -15,7 +15,10 @@
         Write-Host "Downloading CourseFlix $($app.version)..."
         Invoke-WebRequest 'https://courseflix.tgclasses.com/app-files/latest/CourseFlix-Setup.exe' -OutFile $setup -UseBasicParsing
         if ((Get-FileHash $setup -Algorithm SHA256).Hash -ne $app.windows.sha256) { throw 'The download is damaged. Run the command again.' }
-        Write-Host 'Installing...'
+        $webview = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+        $hasWebview = "HKLM:\SOFTWARE\WOW6432Node\$webview", "HKCU:\Software\$webview" | Where-Object { (Get-ItemProperty $_ -ErrorAction SilentlyContinue).pv }
+        if ($hasWebview) { Write-Host 'Installing...' }
+        else { Write-Host 'Installing, also Microsoft Edge WebView2, which is missing here. This can take a few minutes...' }
         $done = Start-Process $setup -ArgumentList '/S' -Wait -PassThru
         if ($done.ExitCode -ne 0) { throw 'CourseFlix could not be installed. Close it if it is open, then run the command again.' }
         Write-Host 'Done. CourseFlix is in the Start menu.'
